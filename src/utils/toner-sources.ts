@@ -50,22 +50,35 @@ export function autoDiscoverTonerEntities(hass: HomeAssistant, entityId?: string
       // unavailable sensors may have their unit stripped — keep them and let the name match decide
       return stateObj.state === 'unavailable' || stateObj.state === 'unknown';
     })
+    .filter(({ entityId: id, stateObj }) => !NON_LEVEL_WORDS.test(candidateName(id, stateObj)))
     .sort((a, b) => a.entityId.localeCompare(b.entityId));
 
   const result: Partial<Record<TonerColor, string>> = {};
   const used = new Set<string>();
   for (const color of TONER_COLORS) {
-    const match = candidates.find(({ entityId: id, stateObj }) => {
-      if (used.has(id)) return false;
-      const name = `${stateObj?.attributes?.friendly_name ?? ''} ${id}`.toLowerCase();
-      return COLOR_WORDS[color].some((word) => name.includes(word));
-    });
+    // Among the sensors matching the color, prefer an explicit "…level" one; ties keep the alphabetical order.
+    let match: { entityId: string; score: number } | undefined;
+    for (const { entityId: id, stateObj } of candidates) {
+      if (used.has(id)) continue;
+      const name = candidateName(id, stateObj);
+      if (!COLOR_WORDS[color].some((word) => name.includes(word))) continue;
+      const score = LEVEL_SUFFIX.test(id) || LEVEL_SUFFIX.test((stateObj?.attributes?.friendly_name ?? '').toLowerCase()) ? 1 : 0;
+      if (!match || score > match.score) match = { entityId: id, score };
+    }
     if (match) {
       result[color] = match.entityId;
       used.add(match.entityId);
     }
   }
   return result;
+}
+
+/** Sensors on a printer device that carry a color word but are not a fill level (e.g. HP "black pages remaining"). */
+const NON_LEVEL_WORDS = /pages|printed|remaining|jam|count/;
+const LEVEL_SUFFIX = /level$/;
+
+function candidateName(entityId: string, stateObj: HassEntity | undefined): string {
+  return `${stateObj?.attributes?.friendly_name ?? ''} ${entityId}`.toLowerCase();
 }
 
 /**
@@ -99,5 +112,6 @@ export function resolveTonerSources(hass: HomeAssistant, entityId: string | unde
 
 function entitySource(hass: HomeAssistant, color: TonerColor, entityId: string, origin: TonerOrigin): TonerSource {
   const value = Number(hass.states[entityId]?.state);
-  return { color, origin, entityId, level: Number.isFinite(value) ? value : undefined };
+  // Out-of-range values (e.g. -1/-2 "unknown" codes some printers report) are treated like an unavailable sensor.
+  return { color, origin, entityId, level: Number.isFinite(value) && value >= 0 && value <= 100 ? value : undefined };
 }

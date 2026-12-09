@@ -84,6 +84,49 @@ describe('autoDiscoverTonerEntities', () => {
     expect(autoDiscoverTonerEntities(hass, 'sensor.tile')).toEqual({ magenta: 'sensor.magenta_cartridge' });
   });
 
+  describe('HP Printer integration', () => {
+    const prefix = 'sensor.living_room_hp_color_laserjet_mfp_m283fdw_';
+    function hpSensors(overrides: { levelState?: string; pagesState?: string } = {}): Record<string, HassEntity> {
+      const sensors: Record<string, HassEntity> = {};
+      for (const color of ['black', 'cyan', 'magenta', 'yellow']) {
+        const label = color[0].toUpperCase() + color.slice(1);
+        const level = `${prefix}${color}_level`;
+        sensors[level] = state({ entity_id: level, state: overrides.levelState ?? '70.0', attributes: { friendly_name: `HP ${label} level`, unit_of_measurement: '%' } });
+        for (const kind of ['pages_printed', 'pages_remaining']) {
+          const id = `${prefix}${color}_${kind}`;
+          sensors[id] = state({ entity_id: id, state: overrides.pagesState ?? '434', attributes: { friendly_name: `HP ${label} ${kind.replace('_', ' ')}` } });
+        }
+      }
+      return sensors;
+    }
+    const expected = {
+      cyan: `${prefix}cyan_level`,
+      magenta: `${prefix}magenta_level`,
+      yellow: `${prefix}yellow_level`,
+      black: `${prefix}black_level`,
+    };
+
+    it('picks the *_level sensors', () => {
+      expect(autoDiscoverTonerEntities(hassWithDevice('hp', hpSensors()), 'sensor.tile')).toEqual(expected);
+    });
+
+    it('ignores pages_* sensors even when they are unavailable', () => {
+      expect(autoDiscoverTonerEntities(hassWithDevice('hp', hpSensors({ pagesState: 'unavailable' })), 'sensor.tile')).toEqual(expected);
+    });
+
+    it('still picks an unavailable *_level sensor over pages_* sensors', () => {
+      expect(autoDiscoverTonerEntities(hassWithDevice('hp', hpSensors({ levelState: 'unavailable', pagesState: 'unavailable' })), 'sensor.tile')).toEqual(expected);
+    });
+
+    it('prefers a "level" sensor over another matching one regardless of alphabetical order', () => {
+      const hass = hassWithDevice('d', {
+        'sensor.a_black_cartridge': state({ entity_id: 'sensor.a_black_cartridge', state: '10', attributes: { friendly_name: 'A Black Cartridge', unit_of_measurement: '%' } }),
+        'sensor.z_black_level': state({ entity_id: 'sensor.z_black_level', state: '20', attributes: { friendly_name: 'Z Black level', unit_of_measurement: '%' } }),
+      });
+      expect(autoDiscoverTonerEntities(hass, 'sensor.tile')).toEqual({ black: 'sensor.z_black_level' });
+    });
+  });
+
   it('does not assign the same sensor to two colors', () => {
     const hass = hassWithDevice('device-1', {
       'sensor.cyan_black_combo': state({ entity_id: 'sensor.cyan_black_combo', state: '50', attributes: { friendly_name: 'Cyan Black Combo', unit_of_measurement: '%' } }),
@@ -135,6 +178,12 @@ describe('resolveTonerSources', () => {
     const hass = makeHass({});
     const sources = resolveTonerSources(hass, 'sensor.tile', undefined);
     expect(sources.cyan).toBeUndefined();
+  });
+
+  it.each(['-1', '-2', '101'])('leaves the level undefined for an out-of-range value (%s)', (value) => {
+    const hass = makeHass({}, { 'sensor.manual_black': state({ entity_id: 'sensor.manual_black', state: value }) });
+    const sources = resolveTonerSources(hass, 'sensor.tile', { type: 'custom:printer-toner-level-feature', black_entity: 'sensor.manual_black' });
+    expect(sources.black?.level).toBeUndefined();
   });
 
   it('leaves the level undefined for an entity source with a non-numeric state', () => {
